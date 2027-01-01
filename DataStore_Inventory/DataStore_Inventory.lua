@@ -46,12 +46,7 @@ local function ScanAverageItemLevel()
 
 	-- GetAverageItemLevel only exists in retail
 	if type(GetAverageItemLevel) == "function" then
-
-		local overallAiL, AiL = GetAverageItemLevel()
-		if overallAiL and AiL and overallAiL > 0 and AiL > 0 then
-			char.overallAIL = overallAiL
-			char.averageItemLvl = AiL
-		end
+		char.overallAIL, char.averageItemLvl = GetAverageItemLevel()
 		return
 	end
 	
@@ -164,6 +159,24 @@ local function ScanInventory()
 				+ bit64:LeftShift(lowestILevel, 20)		-- bits 20-31, 12 bits = lowest iLevel
 				+ bit64:LeftShift(highestILevel, 32)	-- bits 32+, 12 bits = highest iLevel
 	thisCharacter.lastUpdate = time()
+end
+
+local isEquipmentAvailable		-- false during a loading screen, until the equipment can be read again
+
+local function HasEquipment()
+	for slot = INVSLOT_FIRST_EQUIPPED, INVSLOT_LAST_EQUIPPED do
+		if GetInventoryItemLink("player", slot) then return true end
+	end
+end
+
+local function ScanEquipment()
+	-- Equipment links are not available yet at login in Classic Forever, do not save empty slots and an item level of 0 in this case.
+	-- UNIT_INVENTORY_CHANGED will trigger the scan again when they are.
+	isEquipmentAvailable = isEquipmentAvailable or HasEquipment()
+	if not isEquipmentAvailable then return end
+	
+	ScanInventory()
+	ScanAverageItemLevel()
 end
 
 local function ScanTransmogCollection()
@@ -327,30 +340,44 @@ end
 
 
 -- *** Event Handlers ***
+local function OnPlayerLeavingWorld()
+	isEquipmentAvailable = false
+end
+
 local function OnPlayerAlive()
-	ScanInventory()
-	ScanAverageItemLevel()
+	isEquipmentAvailable = false
+	ScanEquipment()
+	thisCharacter.lastUpdate = time()
 	
 	if isRetail then
 		ScanTransmogSets()
-	end
- 
-	if isMainline then
+		
  		-- Scan again after 5 seconds, no less, to ensure that item info has been properly updated.
-		-- Classic Forever too: equipment links are not available yet at login, the first scan saves empty slots
-		C_Timer.After(5, ScanInventory)
+		C_Timer.After(5, ScanEquipment)
 	end
 end
 
 local function OnPlayerEquipmentChanged(event, slot)
 	-- ScanInventorySlot(slot)
-	ScanInventory()
-	ScanAverageItemLevel()
+	ScanEquipment()
 	thisCharacter.lastUpdate = time()
 end
 
+-- UNIT_INVENTORY_CHANGED may fire many times in a row after a loading screen, so only scan once, on the next frame.
+local equipmentScanPending
+local function OnUnitInventoryChanged(event, unit)
+	if unit ~= "player" or equipmentScanPending then return end
+	equipmentScanPending = true
+	C_Timer.After(0, function()
+		equipmentScanPending = nil
+		ScanEquipment()
+	end)
+end
+
 local function OnPlayerAilReady()
-	ScanAverageItemLevel()
+	if isEquipmentAvailable then
+		ScanAverageItemLevel()
+	end
 end
 
 local function OnTransmogCollectionLoaded()
@@ -526,6 +553,11 @@ AddonFactory:OnAddonLoaded(addonName, function()
 	thisCharacter = DataStore:GetCharacterDB("DataStore_Inventory_Characters", true)
 	thisCharacter.Inventory = thisCharacter.Inventory or {}
 	
+	-- a new character starts at 0, and previous versions did not save an item level of 0
+	for _, character in pairs(DataStore_Inventory_Characters) do
+		character.averageItemLvl = character.averageItemLvl or 0
+	end
+	
 	setInfo = DataStore_Inventory_SetInfo
 	collectedSets = DataStore_Inventory_CollectedSets
 	appearancesCounters = DataStore_Inventory_AppearancesCounters
@@ -542,10 +574,12 @@ end)
 AddonFactory:OnPlayerLogin(function()
 	addon:ListenTo("PLAYER_ALIVE", OnPlayerAlive)
 	addon:ListenTo("PLAYER_ENTERING_WORLD", OnPlayerAlive)
+	addon:ListenTo("PLAYER_LEAVING_WORLD", OnPlayerLeavingWorld)
+	addon:ListenTo("UNIT_INVENTORY_CHANGED", OnUnitInventoryChanged)
 	addon:ListenTo("PLAYER_EQUIPMENT_CHANGED", OnPlayerEquipmentChanged)
+	addon:ListenTo("PLAYER_AVG_ITEM_LEVEL_UPDATE", OnPlayerAilReady)
 	
 	if isMainline or AddonFactory.isMists or AddonFactory.isForever then
-		addon:ListenTo("PLAYER_AVG_ITEM_LEVEL_UPDATE", OnPlayerAilReady)
 		-- addon:ListenTo("TRANSMOG_COLLECTION_LOADED", OnTransmogCollectionLoaded)
 		addon:ListenTo("TRANSMOG_COLLECTION_UPDATED", OnTransmogCollectionUpdated)
 	else
