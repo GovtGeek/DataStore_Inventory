@@ -43,10 +43,10 @@ local function ScanAverageItemLevel()
 	local char = thisCharacter
 	char.lastUpdate = time()
 	char.overallAIL = 0
+	char.averageItemLvl = 0
 
 	-- GetAverageItemLevel only exists in retail
 	if type(GetAverageItemLevel) == "function" then
-
 		local overallAiL, AiL = GetAverageItemLevel()
 		if overallAiL and AiL and overallAiL > 0 and AiL > 0 then
 			char.overallAIL = overallAiL
